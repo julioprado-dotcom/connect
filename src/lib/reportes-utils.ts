@@ -58,7 +58,6 @@ const APELLIDOS_COMPUESTOS: Record<string, string> = {
   'quiroga ramirez': 'Quiroga Ramírez',
   'medinaceli ortiz': 'Medinaceli Ortiz',
   'choquehuanca quesera': 'Choquehuanca Quispe',
-  'choquehuanca quesera': 'Choquehuanca Quispe',
   'arce catacora': 'Arce Catacora',
   'luque catoira': 'Luque Catoira',
   'borja castillo': 'Borja Castillo',
