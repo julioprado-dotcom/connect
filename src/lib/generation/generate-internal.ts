@@ -16,7 +16,7 @@ import { getProductConfig, getMencionesForBulletin, getDateRange, getContextMenc
 import { PRODUCTOS, INDICADOR_PROTOCOL } from '@/constants/products'
 import type { TipoBoletin } from '@/types/bulletin'
 import { getIndicadoresConStats, formatearIndicadoresConStatsPrompt, getIndicadoresParaEjes, formatearIndicadoresPrompt } from '@/lib/indicadores/injector'
-import { formatearMencionesPrompt, formatearContextoHistorico, construirPrompt, generarTituloProducto, getDedicatedResumen, registrarReporte, getSemanaAnho, calcularTemperaturaDinamica, preprocesarMencionesParaProducto, clasificarNivelInstitucional } from '@/lib/reportes-utils'
+import { formatearMencionesPrompt, formatearContextoHistorico, construirPrompt, generarTituloProducto, getDedicatedResumen, registrarReporte, getSemanaAnho, calcularTemperaturaDinamica, preprocesarMencionesParaProducto, clasificarNivelInstitucional, detectarCorrelaciones } from '@/lib/reportes-utils'
 import { regenerateWithRetry } from '@/lib/quality/regeneration'
 import { validateContent } from '@/lib/quality/validator'
 import { verifyProduct } from '@/lib/verification/verify-product'
@@ -126,6 +126,10 @@ export async function generateProductoInterno(params: GenerateInternalParams): P
     }
   }
 
+  // 2c. Bug (a): universo real de fuentes consultadas en la ventana.
+  // Se computa antes de cualquier filtro epistemologico o truncado de prompt.
+  const mediosVentana = Array.from(new Set(menciones.map(m => m.medio as string))).filter(Boolean).sort((a, b) => a.localeCompare(b))
+
   // 3. Zero menciones → abortar
   if (totalMenciones === 0) {
     return {
@@ -148,6 +152,13 @@ export async function generateProductoInterno(params: GenerateInternalParams): P
     ejesTematicos,
     config,
   })
+
+  // ─── Bug (a): lista autoritativa de fuentes consultadas ───
+  // El cierre debe reportar el universo consultado de la ventana,
+  // no el subset que la IA vio tras el truncado del prompt.
+  if (mediosVentana.length > 0) {
+    promptData.userPrompt += `\n\nDATOS DE CIERRE (usar literalmente en la seccion de cierre):\nMedios consultados en el periodo: ${mediosVentana.length}\nFuentes consultadas (lista autoritativa para el cierre): ${mediosVentana.join(', ')}`
+  }
 
   // 5. Generar con IA (regenerateWithRetry: validación + reintentos)
   const temperatura = calcularTemperaturaDinamica(
@@ -264,7 +275,7 @@ export async function generateProductoInterno(params: GenerateInternalParams): P
   }
 
   // 8h. Asegurar cierre obligatorio si la LLM no lo generó
-  textoFinal = asegurarCierreObligatorio(textoFinal, totalMenciones)
+  textoFinal = asegurarCierreObligatorio(textoFinal, totalMenciones, mediosVentana)
 
   // 8i. Corrección ortográfica y gramatical (paso final, texto limpio)
   try {
@@ -555,7 +566,6 @@ async function buildPromptForProduct(params: BuildPromptParams): Promise<{
         `Total menciones: ${totalMenciones}`,
         `Nivel de tension general: ${tensionNivel} (${tensionCount} noticias con keyword de alta tension)`,
         `Ejes activados: ${ejesGranoSummary}`,
-        `Fuentes monitoreadas: ${new Set(menciones.map(m => m.medio as string)).size}`,
         lenteContext,
       ].join('\n')
       break
@@ -678,6 +688,32 @@ DATOS DEL LEGISLADOR (de la base de datos DECODEX):
         `Total menciones: ${totalMenciones}`,
         personaData || `Persona ID: ${personaId || 'No proporcionado'}`,
       ].join('\n')
+      break
+    }
+
+    // ═══ EL_TERMOMETRO: preproceso epistemologico + correlaciones (R-B1/R-B3) ═══
+    case 'EL_TERMOMETRO': {
+      const preprocesoTermo = preprocesarMencionesParaProducto('EL_TERMOMETRO', menciones)
+      console.log(`[generate-internal] EL_TERMOMETRO preproceso: ${preprocesoTermo.stats.antes} → ${preprocesoTermo.stats.despues} menciones, exclusiones:`, JSON.stringify(preprocesoTermo.stats.motivosExclusion))
+
+      const conteoPorMedio: Record<string, number> = {}
+      for (const m of preprocesoTermo.menciones) {
+        const md = String(m.medio || '')
+        if (md) conteoPorMedio[md] = (conteoPorMedio[md] || 0) + 1
+      }
+      const topMedios = Object.entries(conteoPorMedio).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([md, c]) => `${md} (${c})`).join(', ')
+
+      // R-B3: correlaciones = convergencia multi-fuente sobre el set preprocesado
+      const correlaciones = detectarCorrelaciones(preprocesoTermo.menciones)
+
+      datosExtra = [
+        `Tipo de producto: ${config.nombre}`,
+        `Periodo: ${ventanaLabel}`,
+        `Total menciones (ventana): ${totalMenciones}`,
+        `Menciones tras filtro epistemologico: ${preprocesoTermo.stats.despues}`,
+        topMedios ? `Medios mas activos: ${topMedios}` : '',
+        correlaciones ? `CORRELACIONES DETECTADAS (convergencia multi-fuente):\n${correlaciones}` : 'Sin correlaciones multi-fuente en la ventana',
+      ].filter(Boolean).join('\n')
       break
     }
 

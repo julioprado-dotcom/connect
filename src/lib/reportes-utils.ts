@@ -770,9 +770,10 @@ function puntuarRelevanciaEpistemologica(m: any): number {
 }
 
 function seleccionarMencionesEpistemologicas(menciones: any[], max: number): any[] {
+  const mapas = construirMapaCorrelacion(menciones);
   const scored = menciones.map((m) => ({
     m,
-    score: puntuarRelevanciaEpistemologica(m),
+    score: puntuarRelevanciaEpistemologica(m) + bonusCorrelacion(m, mapas),
   }));
 
   // Ordenar por score epistemologico (desc)
@@ -806,6 +807,63 @@ function seleccionarMencionesEpistemologicas(menciones: any[], max: number): any
   }
 
   return seleccionados;
+}
+
+// ═══ R-B2: Convergencia multi-fuente (correlaciones) ═══
+// Senal epistemica de triangulacion: un actor o tema cubierto por >=2 medios
+// distintos dentro de la ventana es mas creible/relevante que uno de fuente unica.
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function construirMapaCorrelacion(menciones: any[]): { actores: Record<string, Set<string>>; temas: Record<string, Set<string>> } {
+  const actores: Record<string, Set<string>> = {}
+  const temas: Record<string, Set<string>> = {}
+  for (const m of menciones) {
+    const medio = String(m.medio || '').trim()
+    if (!medio) continue
+    if (m.persona) {
+      if (!actores[m.persona]) actores[m.persona] = new Set()
+      actores[m.persona].add(medio)
+    }
+    const listaTemas: string[] = Array.isArray(m.temas) ? m.temas : []
+    for (const t of listaTemas) {
+      const key = String(t)
+      if (!key) continue
+      if (!temas[key]) temas[key] = new Set()
+      temas[key].add(medio)
+    }
+  }
+  return { actores, temas }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function bonusCorrelacion(m: any, mapas: { actores: Record<string, Set<string>>; temas: Record<string, Set<string>> }): number {
+  let bonus = 0
+  if (m.persona && (mapas.actores[m.persona]?.size ?? 0) >= 2) bonus += 6
+  const listaTemas: string[] = Array.isArray(m.temas) ? m.temas : []
+  if (listaTemas.some(t => (mapas.temas[String(t)]?.size ?? 0) >= 2)) bonus += 4
+  return bonus
+}
+
+/**
+ * R-B3: detecta correlaciones (convergencia multi-fuente) para datosExtra.
+ * Devuelve texto con las top correlaciones o null si no hay ninguna.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function detectarCorrelaciones(menciones: any[], maxLineas: number = 8): string | null {
+  if (!menciones || menciones.length < 2) return null
+  const { actores, temas } = construirMapaCorrelacion(menciones)
+  const lineas: Array<{ tipo: string; nombre: string; medios: Set<string>; total: number }> = []
+  for (const [nombre, medios] of Object.entries(actores)) {
+    if (medios.size >= 2) lineas.push({ tipo: 'Actor', nombre, medios, total: medios.size })
+  }
+  for (const [nombre, medios] of Object.entries(temas)) {
+    if (medios.size >= 2) lineas.push({ tipo: 'Tema', nombre, medios, total: medios.size })
+  }
+  if (lineas.length === 0) return null
+  lineas.sort((a, b) => b.total - a.total || a.nombre.localeCompare(b.nombre))
+  return lineas.slice(0, maxLineas)
+    .map(l => `- [${l.tipo}] ${l.nombre}: cubierto por ${l.total} medios (${Array.from(l.medios).sort().join(', ')})`)
+    .join('\n')
 }
 
 /**
@@ -1263,10 +1321,11 @@ export function preprocesarMencionesParaProducto(
     return true;
   });
 
+  const mapasPre = construirMapaCorrelacion(filtradas);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const scored = filtradas.map((m: any) => ({
     m,
-    score: puntuarRelevanciaEpistemologica(m),
+    score: puntuarRelevanciaEpistemologica(m) + bonusCorrelacion(m, mapasPre),
   }));
   scored.sort((a, b) => b.score - a.score);
 

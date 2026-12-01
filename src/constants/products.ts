@@ -92,7 +92,7 @@ CIERRE OBLIGATORIO DEL PRODUCTO:
 Al finalizar TODO producto, sin excepcion, debes agregar una seccion de cierre con EXACTAMENTE este formato:
 
 ---
-**Fuentes consultadas:** [lista de N medios unicos que aparecen en las menciones proporcionadas, separados por comas]
+**Fuentes consultadas:** [copia EXACTAMENTE la lista entregada en el prompt bajo "Fuentes consultadas (lista autoritativa para el cierre)": sin agregar, quitar ni renombrar medios]
 **Total menciones analizadas:** [numero exacto de menciones proporcionadas]
 
 *DECODEX Bolivia — Inteligencia de Medios*

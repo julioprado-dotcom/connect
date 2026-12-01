@@ -256,12 +256,34 @@ export function filtrarSeccionesFuenteUnica(texto: string, minFuentes: number = 
 }
 /**
  * Verifica que el cierre obligatorio esté presente y lo agrega si falta.
- * El cierre debe contener "Fuentes consultadas" o "DECODEX".
+ * Bug (a)/R-B4: si se pasa fuentesAutoritativas (universo real de la ventana),
+ * la linea "Fuentes consultadas" SIEMPRE refleja esa lista, reemplazando la
+ * escrita por la IA o agregandose si falta. El cierre debe contener
+ * "Fuentes consultadas" o "DECODEX".
  */
-export function asegurarCierreObligatorio(texto: string, totalMenciones: number): string {
+export function asegurarCierreObligatorio(texto: string, totalMenciones: number, fuentesAutoritativas?: string[]): string {
   if (!texto) return texto
 
   const tieneCierre = /Fuentes consultadas|DECODEX Bolivia/i.test(texto)
+
+  // ─── Modo blindado: lista autoritativa de la ventana ───
+  if (fuentesAutoritativas && fuentesAutoritativas.length > 0) {
+    const linea = `**Fuentes consultadas:** ${fuentesAutoritativas.join(', ')}`
+
+    if (/\*\*Fuentes consultadas:\*\*/i.test(texto)) {
+      return texto.replace(/\*\*Fuentes consultadas:\*\*[^\n]*/i, linea)
+    }
+
+    if (!tieneCierre) {
+      const cierre = `\n\n---\n${linea}\n**Total menciones analizadas:** ${totalMenciones}\n\n*DECODEX Bolivia — Inteligencia de Medios*\n*Monitoreo continuo de medios nacionales e internacionales.*`
+      return texto.trim() + cierre
+    }
+
+    // Footer DECODEX presente pero sin linea de fuentes: insertar antes del footer
+    return texto.replace(/\*DECODEX Bolivia/, `${linea}\n**Total menciones analizadas:** ${totalMenciones}\n\n*DECODEX Bolivia`)
+  }
+
+  // ─── Comportamiento original (sin lista autoritativa) ───
   if (tieneCierre) return texto
 
   const fuentesMatch = texto.matchAll(/\(Fuente:\s*([^)]+)\)/gi)
