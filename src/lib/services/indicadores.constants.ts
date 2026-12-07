@@ -123,14 +123,12 @@ export const INDICADOR_META: Readonly<Record<SlugIndicador, IndicadorMeta>> = {
     stooqSymbol: 'LTIN.UK',
   },
   'lme-plata': {
-    nombre: 'Plata (LME)',
-    unidad: 'USD/t',
+    nombre: 'Plata (COMEX)',
+    unidad: 'USD/oz',
     moneda: 'USD',
     categoria: 'minerales',
     yahooSymbol: 'SI=F',
     stooqSymbol: 'XAGUSD',
-    /** Plata viene en USD/oz desde las APIs — se convierte a USD/ton */
-    unitConversion: 'oz_to_ton' as const,
   },
   'lme-plomo': {
     nombre: 'Plomo (LME)',
@@ -153,11 +151,10 @@ export const INDICADOR_META: Readonly<Record<SlugIndicador, IndicadorMeta>> = {
     unidad: 'USD/ton',
     moneda: 'USD',
     categoria: 'minerales',
-    yahooSymbol: 'LTHM',
   },
   'com-tierras-raras': {
     nombre: 'Tierras Raras (ETF)',
-    unidad: 'USD',
+    unidad: 'USD (cuota REMX)',
     moneda: 'USD',
     categoria: 'minerales',
     yahooSymbol: 'REMX',
@@ -570,15 +567,7 @@ export const FUENTES_POR_INDICADOR: Readonly<
       timeout: DEFAULT_TIMEOUT,
     },
   ],
-  'com-litio': [
-    {
-      nombre: 'Yahoo Finance (Lithium Americas)',
-      url: 'https://query1.finance.yahoo.com/v8/finance/chart/LTHM?interval=1d&range=2d',
-      tipo: 'api',
-      activa: true,
-      timeout: DEFAULT_TIMEOUT,
-    },
-  ],
+  'com-litio': [], // E13: sin fuente viva gratuita (LTHM=accion muerta); usa valor conocido,
   'com-tierras-raras': [
     {
       nombre: 'Yahoo Finance (REMX ETF)',
@@ -1040,7 +1029,7 @@ export const knownValues: Readonly<Record<SlugIndicador, number>> = {
   'lme-cobre': 13_187,    // Cobre COMEX ~$5.98/lb = ~$13,187/ton (May 2026)
   'lme-zinc': 2_850,      // LME Zinc ~$2,850/ton (est.)
   'lme-estano': 35_000,   // Estaño LME ~$35,000/ton (est.)
-  'lme-plata': 2_446_668, // Plata COMEX ~$76.1/oz = ~$2,446,668/ton (May 2026)
+  'lme-plata': 76.1,    // Plata COMEX ~$76.1/oz (May 2026) - E13: unidad USD/oz
   'lme-plomo': 2_350,     // Plomo LME ~$2,350/ton (est.)
   'com-oro': 2330,        // Oro ~$2,330/oz (May 2026)
   'com-litio': 8500,      // Carbonato de litio ~$8,500/ton (China spot)
@@ -1112,12 +1101,12 @@ export const LB_PER_TON = 2_204.62;
  */
 export const YAHOO_MULTIPLIER: Partial<Record<SlugIndicador, number>> = {
   'lme-cobre': LB_PER_TON,       // HG=F: USD/lb → USD/ton
-  'lme-plata': TROY_OZ_PER_TON,  // SI=F: USD/oz → USD/ton
+
   'lme-plomo': LB_PER_TON,       // PB=F: USD/lb → USD/ton
 };
 
 export const STOOQ_MULTIPLIER: Partial<Record<SlugIndicador, number>> = {
-  'lme-plata': TROY_OZ_PER_TON,  // XAGUSD: USD/oz → USD/ton
+
   'lme-cobre': 1_000,             // LCOP.UK: USD/kg → USD/ton
   'lme-zinc': 1_000,              // LZIN.UK: USD/kg → USD/ton
   'lme-estano': 1_000,            // LTIN.UK: USD/kg → USD/ton
