@@ -604,12 +604,23 @@ async function scheduleIndicatorJobs(): Promise<number> {
   const task = cron.schedule(expresion, async () => {
     try {
       const pendingCapture = await db.job.findFirst({ where: { tipo: 'capture_indicador', estado: 'pendiente' } });
-      if (pendingCapture) return;
+      if (pendingCapture) {
+        console.log('[Scheduler-Service] capture_indicador omitido: ya existe uno pendiente');
+        return;
+      }
 
-      const ayer = new Date();
-      ayer.setHours(ayer.getHours() - 23);
-      const recent = await db.job.findFirst({ where: { tipo: 'capture_indicador', estado: 'completado', fechaFin: { gte: ayer } } });
-      if (recent) return;
+      // FIX 2026-12-05 (137 dias sin capturas): la comparacion DateTime de Prisma contra esta
+      // tabla rota (bind numerico vs almacenamiento TEXT ISO) => 'gte' matchea TODO y el bloqueo
+      // silencioso mato el job diario desde el 22-jul. Dedup ahora en JS sobre fechaCreacion.
+      const ultimo = await db.job.findFirst({
+        where: { tipo: 'capture_indicador', estado: 'completado' },
+        orderBy: { fechaCreacion: 'desc' },
+      });
+      const tUltimo = ultimo?.fechaCreacion instanceof Date ? ultimo.fechaCreacion.getTime() : 0;
+      if (tUltimo && Date.now() - tUltimo < 23 * 3600_000) {
+        console.log(`[Scheduler-Service] capture_indicador omitido: ultimo completado hace ${Math.round((Date.now() - tUltimo) / 3600000)}h`);
+        return;
+      }
 
       await enqueue({ tipo: 'capture_indicador', prioridad: 3, payload: { capturarTodos: true } });
       state.totalScheduled++;

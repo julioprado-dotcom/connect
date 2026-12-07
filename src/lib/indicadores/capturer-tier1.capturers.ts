@@ -31,6 +31,13 @@ const BCB_CODIGO_MAP: Record<string, {
   decimales: number
 }> = {
   // ─── Tipo de Cambio Oficial USD ─────────────────────────
+  // El BCB rediseñó la tabla: la fila USD hoy trae código 'USD' (antes 'USD.VENTA').
+  // Se mantienen las claves viejas por compatibilidad con el formato anterior.
+  'USD': {
+    slug: 'tc-oficial-bcb',
+    unidad: 'Bs/USD',
+    decimales: 2,
+  },
   'USD.VENTA': {
     slug: 'tc-oficial-bcb',
     unidad: 'Bs/USD',
@@ -208,18 +215,16 @@ function parsearTablaBcb(html: string): Map<string, { valor: number; valorME?: n
   const rowPattern = /<tr[^>]*>([\s\S]*?)<\/tr>/gi
   let rowMatch: RegExpExecArray | null
 
-  // Track previo para la plata (misma columna código que oro)
-  let ultimaFilaEsOro = false
 
   while ((rowMatch = rowPattern.exec(html)) !== null) {
     const rowHtml = rowMatch[1]
 
     // Extraer celdas de la fila
     const cells: string[] = []
-    const cellPattern = /<td[^>]*>\s*<div[^>]*>([\s\S]*?)<\/div>\s*<\/td>/gi
+    const cellPattern = /<td[^>]*>([\s\S]*?)<\/td>/gi
     let cellMatch: RegExpExecArray | null
     while ((cellMatch = cellPattern.exec(rowHtml)) !== null) {
-      cells.push(cellMatch[1].trim())
+      cells.push(cellMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
     }
 
     // ─── Datos adicionales (SOFR, UFV) — filas con estructura diferente ───
@@ -232,11 +237,22 @@ function parsearTablaBcb(html: string): Map<string, { valor: number; valorME?: n
         const checkCol = dato.columnaCheck ?? 1
         const cellToCheck = cells[checkCol]?.toUpperCase().trim() ?? ''
         if (cellToCheck.includes(dato.buscarTexto)) {
-          let valorTexto = cells[dato.columnaValor]?.trim() ?? ''
-          if (dato.parsearComo === 'porcentaje') {
-            valorTexto = valorTexto.replace('%', '')
+          // El BCB desplaza columnas entre rediseños (la UFV pasó de la
+          // 5ta a la 4ta columna): probar la columna configurada y luego
+          // barrer desde la última celda hacia atrás.
+          const limpiar = (t: string): string =>
+            dato.parsearComo === 'porcentaje' ? t.replace(/%/g, '') : t
+          const candidatos: string[] = [limpiar(cells[dato.columnaValor]?.trim() ?? '')]
+          for (let i = cells.length - 1; i > (dato.columnaCheck ?? 1); i--) {
+            candidatos.push(limpiar(cells[i]?.trim() ?? ''))
           }
-          const valor = parsearNumeroBoliviano(valorTexto)
+          let valor: number | null = parsearNumeroBoliviano(candidatos[0] ?? '')
+          if (valor === null || valor <= 0) {
+            for (const c of candidatos.slice(1)) {
+              const v = parsearNumeroBoliviano(c)
+              if (v !== null && v > 0) { valor = v; break }
+            }
+          }
           if (valor !== null && valor > 0) {
             resultados.set(dato.slug, { valor })
             break
@@ -254,29 +270,30 @@ function parsearTablaBcb(html: string): Map<string, { valor: number; valorME?: n
     const tcEnME = cells.length > 4 ? cells[4]?.trim() : undefined
 
     // ─── Estrategia 1: Match por código de moneda (cells[2]) ───
+    // ─── Metales ORO/PLATA: el BCB rediseñó la sección a 3 columnas
+    //     (ORO | ONZA TROY ORO | 3,778.63); el valor es la última celda
+    //     parseable — cubre también la estructura legacy con código ──
+    if (unidadMonetaria.includes('ONZA TROY')) {
+      const esOro = unidadMonetaria.includes('ORO') || pais.includes('ORO')
+      const esPlata = unidadMonetaria.includes('PLATA') || pais.includes('PLATA')
+      if (esOro || esPlata) {
+        const slugMetal = esOro ? 'com-oro-bcb' : 'com-plata-bcb'
+        let valorMetal: number | null = null
+        for (let i = cells.length - 1; i >= 2; i--) {
+          const v = parsearNumeroBoliviano(cells[i] ?? '')
+          if (v !== null && v > 0) { valorMetal = v; break }
+        }
+        if (valorMetal !== null && valorMetal > 0) {
+          resultados.set(slugMetal, { valor: valorMetal })
+        }
+      }
+      continue
+    }
+
     if (codigoMoneda && BCB_CODIGO_MAP[codigoMoneda]) {
       const config = BCB_CODIGO_MAP[codigoMoneda]
 
-      // Para oro/plata: mismo código "USD./O.T.F.", resolver por contexto
-      if (codigoMoneda === 'USD./O.T.F.') {
-        if (unidadMonetaria.includes('ORO')) {
-          ultimaFilaEsOro = true
-          const valor = parsearNumeroBoliviano(tcEnBs)
-          if (valor !== null && valor > 0) {
-            resultados.set(config.slug, { valor })
-          }
-          continue
-        } else if (unidadMonetaria.includes('PLATA')) {
-          const plataConfig = BCB_NOMBRE_MAP['ONZA TROY PLATA']
-          if (plataConfig) {
-            const valor = parsearNumeroBoliviano(tcEnBs)
-            if (valor !== null && valor > 0) {
-              resultados.set(plataConfig.slug, { valor })
-            }
-          }
-          continue
-        }
-      }
+      // (ORO/PLATA ya se resuelven arriba, antes de la estrategia por código)
 
       // Para divisas: usar cells[3] como TC en Bs
       if (tcEnBs) {
@@ -310,6 +327,44 @@ function parsearTablaBcb(html: string): Map<string, { valor: number; valorME?: n
 
 // ─── Cache del HTML del BCB (para no fetchear N veces) ──────────
 
+// ─── Entidades HTML del BCB ────────────────────────────────────────
+// El BCB sirve su tabla con entidades: D&Oacute;LAR, PER&uacute;, UNI&Oacute;N…
+// Buscar 'DOLAR' literal en el HTML crudo nunca funciona: decodificar ANTES de validar.
+
+const ENTIDADES_HTML: Record<string, string> = {
+  nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
+  aacute: 'á', eacute: 'é', iacute: 'í', oacute: 'ó', uacute: 'ú', ntilde: 'ñ',
+  Aacute: 'Á', Eacute: 'É', Iacute: 'Í', Oacute: 'Ó', Uacute: 'Ú', Ntilde: 'Ñ',
+  uuml: 'ü', Uuml: 'Ü', ccedil: 'ç', Ccedil: 'Ç', auml: 'ä', ouml: 'ö',
+}
+
+/** Decodifica entidades HTML (numéricas y nombradas): D&Oacute;LAR → DÓLAR. */
+function decodificarEntidadesHtml(html: string): string {
+  return html
+    .replace(/&#(\d+);/g, (_, d: string) => String.fromCharCode(parseInt(d, 10)))
+    .replace(/&#x([0-9A-Fa-f]+);/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&([a-zA-Z][a-zA-Z0-9]*);/g, (m: string, n: string) => ENTIDADES_HTML[n] ?? m)
+}
+
+/**
+ * Puerta de validación del HTML de cotizaciones (ya decodificado).
+ * Falla RUIDOSA: registra qué marcador falta — la puerta anterior
+ * (includes('DOLAR') literal) rechazaba el HTML bueno en silencio.
+ */
+function esHtmlCotizacionesBcb(html: string): boolean {
+  const marcadores: Array<[string, boolean]> = [
+    ['TIPO DE CAMBIO', html.includes('TIPO DE CAMBIO')],
+    ['DÓLAR o USD', /D[ÓO]LAR/i.test(html) || html.includes('USD')],
+    ['EURO o EUR', html.includes('EURO') || html.includes('EUR')],
+  ]
+  const faltan = marcadores.filter(([, ok]) => !ok).map(([nombre]) => nombre)
+  if (faltan.length > 0) {
+    console.warn(`[BCB] HTML rechazado — faltan marcadores: ${faltan.join(', ')}`)
+    return false
+  }
+  return true
+}
+
 let bcbCache: { html: string; timestamp: number } | null = null
 const BCB_CACHE_TTL = 55 * 60 * 1000 // 55 minutos (se actualiza cada hora aprox.)
 
@@ -329,80 +384,55 @@ async function obtenerHtmlBcb(): Promise<{ html: string; fuente: string } | null
     'Accept': 'text/html,application/xhtml+xml',
   }
 
-  // ── Intento 1: URL directa del iframe (más confiable) ──────
-  const urlsDirectas = [
-    'https://www.bcb.gob.bo/librerias/indicadores/otras/ultimo.php',
-  ]
-
-  for (const url of urlsDirectas) {
+  // Un intento = fetch + decodificar entidades + puerta de validación ruidosa
+  const intentar = async (url: string, fuente: string): Promise<{ html: string; fuente: string } | null> => {
     try {
-      const resp = await fetch(url, {
-        headers,
-        signal: AbortSignal.timeout(15000),
-      })
-      if (resp.ok) {
-        const html = await resp.text()
-        // Verificar que tiene datos de cotización
-        if (html.includes('DOLAR') && html.includes('EURO') && html.includes('TIPO DE CAMBIO')) {
-          bcbCache = { html, timestamp: Date.now() }
-          console.log(`[BCB] Datos obtenidos de URL directa: ${url}`)
-          return { html, fuente: 'url_directa' }
-        }
-      }
+      const resp = await fetch(url, { headers, signal: AbortSignal.timeout(15000) })
+      if (!resp.ok) return null
+      // El BCB sirve entidades HTML (D&Oacute;LAR): decodificar ANTES de validar
+      const html = decodificarEntidadesHtml(await resp.text())
+      if (!esHtmlCotizacionesBcb(html)) return null
+      bcbCache = { html, timestamp: Date.now() }
+      console.log(`[BCB] Datos obtenidos (${fuente}): ${url}`)
+      return { html, fuente }
     } catch (err) {
       console.warn(`[BCB] Error accediendo a ${url}:`, err instanceof Error ? err.message : 'unknown')
+      return null
     }
   }
 
-  // ── Intento 2: Página principal + extraer iframe ────────────
-  const bcbUrl = 'https://www.bcb.gob.bo/?q=cotizaciones_tc'
+  // ── Intento 1: URL directa del iframe (más confiable) ──────
+  const directo = await intentar('https://www.bcb.gob.bo/librerias/indicadores/otras/ultimo.php', 'url_directa')
+  if (directo) return directo
+
+  // ── Intento 2: Página principal → extraer URL del iframe ────
   try {
-    const response = await fetch(bcbUrl, {
+    const response = await fetch('https://www.bcb.gob.bo/?q=cotizaciones_tc', {
       headers,
       signal: AbortSignal.timeout(15000),
     })
-
     if (response.ok) {
-      const html = await response.text()
-      const iframeUrl = extraerIframeUrl(html)
-
+      const pageHtml = decodificarEntidadesHtml(await response.text())
+      const iframeUrl = extraerIframeUrl(pageHtml)
       if (iframeUrl) {
-        try {
-          const iframeResp = await fetch(iframeUrl, {
-            headers,
-            signal: AbortSignal.timeout(10000),
-          })
-          if (iframeResp.ok) {
-            const iframeHtml = await iframeResp.text()
-            if (iframeHtml.includes('DOLAR') && iframeHtml.includes('TIPO DE CAMBIO')) {
-              bcbCache = { html: iframeHtml, timestamp: Date.now() }
-              console.log(`[BCB] Datos obtenidos del iframe: ${iframeUrl}`)
-              return { html: iframeHtml, fuente: 'iframe' }
-            }
-          }
-        } catch (iframeErr) {
-          console.warn(`[BCB] Error accediendo al iframe:`, iframeErr instanceof Error ? iframeErr.message : 'unknown')
-        }
+        const viaIframe = await intentar(iframeUrl, 'iframe_extraido')
+        if (viaIframe) return viaIframe
       }
-
-      // Intentar parsear directamente del HTML principal
-      if (html.includes('DOLAR') && html.includes('TIPO DE CAMBIO')) {
-        bcbCache = { html, timestamp: Date.now() }
-        console.log(`[BCB] Datos obtenidos del HTML directo`)
-        return { html, fuente: 'directo' }
+      // ── Intento 3: la tabla viene incrustada en la propia página ──
+      if (esHtmlCotizacionesBcb(pageHtml)) {
+        bcbCache = { html: pageHtml, timestamp: Date.now() }
+        console.log('[BCB] Datos obtenidos de la página principal (html_directo)')
+        return { html: pageHtml, fuente: 'html_directo' }
       }
     }
   } catch (err) {
-    console.error(`[BCB] Error obteniendo página principal:`, err)
+    console.warn('[BCB] Error accediendo a la página principal:', err instanceof Error ? err.message : 'unknown')
   }
 
-  console.warn('[BCB] No se encontraron datos de cotización')
+  console.warn('[BCB] No se pudo obtener un HTML de cotizaciones válido')
   return null
 }
 
-/**
- * Invalida el caché del BCB (para forzar re-fetch).
- */
 export function invalidarCacheBcb(): void {
   bcbCache = null
 }
@@ -508,15 +538,17 @@ export async function capturarTcOficial(tipo: 'venta' | 'compra' = 'venta'): Pro
     }
   } catch { /* seguir */ }
 
-  // ── Fallback: valor estático ─────────────────────────────────
-  console.warn(`[TC Oficial ${tipo}] Todas las fuentes fallaron — usando fallback estático`)
+  // ── Fail-closed: sin valor estático ──────────────────────────
+  // FIX 2026-12-06 (E11): el 6.96 era el TC fijo pre-flotación — veneno.
+  // valor=0 → capturarUno NO escribe en BD (preserva el valor anterior).
+  console.warn(`[TC Oficial ${tipo}] Todas las fuentes fallaron — sin valor`)
   return {
     slug,
-    valor: 6.96,
-    valorTexto: '6.96 Bs/USD',
+    valor: 0,
+    valorTexto: 'N/D',
     confiable: false,
     fecha,
-    metadata: JSON.stringify({ error: 'Todas las fuentes fallaron', metodo: 'fallback_estatico' }),
+    metadata: JSON.stringify({ error: 'Todas las fuentes fallaron', metodo: 'fail_closed' }),
   }
 }
 
@@ -525,6 +557,14 @@ export async function capturarTcOficial(tipo: 'venta' | 'compra' = 'venta'): Pro
  * Usa los datos directos de la tabla del BCB (ya en Bs, sin multiplicar).
  * Si el BCB falla, hace fallback a Yahoo × TC oficial.
  */
+// Convencion del quote de Yahoo por slug (validada con los valorRaw de julio):
+// per-USD (quote = unidades por 1 USD) -> Bs por unidad = TC / quote
+// USD-per-X (quote = USD por 1 unidad, ej. EUR) -> Bs por unidad = quote x TC
+const FX_PER_USD = new Set([
+  'fx-ars-usd', 'fx-brl-usd', 'fx-clp-usd', 'fx-cny-usd', 'fx-czk-usd',
+  'fx-jpy-usd', 'fx-pen-usd', 'fx-pyg-usd',
+])
+
 export async function capturarDivisaBcb(slug: string): Promise<CapturaResult> {
   const fecha = new Date()
 
@@ -578,10 +618,20 @@ export async function capturarDivisaBcb(slug: string): Promise<CapturaResult> {
       // Obtener TC oficial para convertir a Bs
       const datosBcb = await capturarTodosBcb()
       const tcOficial = datosBcb.get('tc-oficial-bcb')
-      const tc = tcOficial?.valor ?? 6.96 // Fallback si no hay TC
-      const valorBs = Number((found.valor * tc).toFixed(config.decimales))
-      const valorBsFormateado = (found.valor * tc).toFixed(config.decimales)
-      console.log(`[FX] ${slug} Yahoo fallback: ${found.valor} × ${tc} = ${valorBsFormateado} ${config.unidad}`)
+      // FIX 2026-12-05: eliminado el fallback congelado 6.96 (contamino las 8 tarjetas fx
+      // durante 41 dias). Sin TC oficial del dia NO se convierte — fail-closed, sin veneno.
+      const tc = tcOficial?.valor ?? null
+      if (tc == null) {
+        console.warn(`[FX] ${slug}: sin TC oficial del dia — conversion Yahoo omitida (FIX 2026-12-05)`)
+        return null
+      }
+      // FIX 2026-12-06: direccion segun convencion del quote — el × indiscriminado
+      // de aqui salio la contaminacion x6.96 (6030 x 6.96 = 41974 en fx-pyg).
+      const esPerUsd = FX_PER_USD.has(slug)
+      const valorCalculado = esPerUsd ? tc / found.valor : found.valor * tc
+      const valorBs = Number(valorCalculado.toFixed(config.decimales))
+      const valorBsFormateado = valorCalculado.toFixed(config.decimales)
+      console.log(`[FX] ${slug} Yahoo fallback: ${esPerUsd ? `${tc} / ${found.valor}` : `${found.valor} × ${tc}`} = ${valorBsFormateado} ${config.unidad}`)
       return {
         slug,
         valor: valorBs,
@@ -590,7 +640,7 @@ export async function capturarDivisaBcb(slug: string): Promise<CapturaResult> {
         fecha,
         metadata: JSON.stringify({
           fuente: found.fuente,
-          metodo: `yahoo × TC ${tc.toFixed(2)}`,
+          metodo: `yahoo ${esPerUsd ? '/' : '×'} TC ${tc.toFixed(2)}`,
           valorRaw: found.valor,
           tcUsado: tc,
         }),
@@ -811,10 +861,11 @@ export async function capturarTcParalelo(tipo: 'venta' | 'compra' = 'venta'): Pr
     })
 
     if (resp.ok) {
-      const html = await resp.text()
+      // FIX 2026-12-06: el BCB sirve entidades HTML (d&oacute;lar) — decodificar ANTES de buscar
+      const html = decodificarEntidadesHtml(await resp.text())
 
       // Buscar la sección "Valor referencial del dólar estadounidense"
-      const refIdx = html.indexOf('Valor referencial del d\u00f3lar estadounidense')
+      const refIdx = html.indexOf('Valor referencial')
       if (refIdx >= 0) {
         // Extraer el bloque de la tarjeta (hasta el cierre </article>)
         const bloqueStart = refIdx
@@ -824,8 +875,8 @@ export async function capturarTcParalelo(tipo: 'venta' | 'compra' = 'venta'): Pr
 
           // Extraer Compra y Venta del bloque usando regex por labels
           // Formato: <div class="bcb-lbl">Compra</div>...<div class="bcb-val">9,93</div>
-          const lblCompraIdx = bloque.indexOf('bcb-lbl">Compra')
-          const lblVentaIdx = bloque.indexOf('bcb-lbl">Venta')
+          const lblCompraIdx = bloque.search(/bcb-lbl">\s*compra/i)
+          const lblVentaIdx = bloque.search(/bcb-lbl">\s*venta/i)
 
           let compraVal: number | null = null
           let ventaVal: number | null = null
@@ -877,26 +928,51 @@ export async function capturarTcParalelo(tipo: 'venta' | 'compra' = 'venta'): Pr
     console.warn(`[TC Paralelo ${tipo}] BCB error:`, err instanceof Error ? err.message : 'unknown')
   }
 
-  // ── Fallback: knownValues ──
-  const { knownValues } = await import('@/lib/services/indicadores.constants')
-  const fallback = (knownValues as Record<string, number>)[slug]
-  if (fallback && fallback > 0) {
-    return {
-      slug,
-      valor: fallback,
-      valorTexto: `${fallback.toFixed(2)} Bs/USD`,
-      confiable: false,
-      fecha,
-      metadata: JSON.stringify({ error: 'BCB no respondió', metodo: 'fallback_estatico' }),
+  // ── Estrategia 2: Yahoo BOB=X (tasa de mercado USD/BOB) ────
+  // FIX 2026-12-06 (E10-v2): el BCB retiró el widget "Valor Referencial"
+  // (Compra/Venta) en el rediseño de la homepage; quedó solo el TCO único
+  // (12.09 vigente por ventana de días). La referencia de mercado disponible
+  // es Yahoo BOB=X — mismo patrón que capturarTcOficial ya usa como
+  // respaldo (probado en producción). La estrategia 1 de arriba queda como
+  // detector legacy: si el BCB restaura el widget, vuelve a ganar.
+  try {
+    const yahooUrl = 'https://query1.finance.yahoo.com/v8/finance/chart/BOB=X?interval=1d&range=2d'
+    const resp = await fetch(yahooUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+      signal: AbortSignal.timeout(10000),
+    })
+    if (resp.ok) {
+      const data = await resp.json()
+      const price = data?.chart?.result?.[0]?.meta?.regularMarketPrice
+      if (price && price > 0) {
+        const etiqueta = tipo === 'compra' ? 'Compra' : 'Venta'
+        console.log(`[TC Paralelo ${etiqueta}] Yahoo BOB=X OK: ${price.toFixed(2)} Bs/USD`)
+        return {
+          slug,
+          valor: Number(price.toFixed(2)),
+          valorTexto: `${price.toFixed(2)} Bs/USD`,
+          confiable: true,
+          fecha,
+          metadata: JSON.stringify({
+            fuente: 'Yahoo Finance (BOB=X)',
+            metodo: 'mercado_yahoo',
+            nota: 'Tasa de mercado USD/BOB: el BCB retiró el widget Valor Referencial en el rediseño',
+          }),
+        }
+      }
     }
+  } catch (err) {
+    console.warn(`[TC Paralelo ${tipo}] Yahoo BOB=X error:`, err instanceof Error ? err.message : 'unknown')
   }
 
+  // ── Fail-closed: sin valor estático ──────────────────────────
+  // valor=0 → capturarUno NO escribe en BD (preserva el valor anterior).
   return {
     slug,
     valor: 0,
     valorTexto: 'N/D',
     confiable: false,
     fecha,
-    metadata: JSON.stringify({ error: 'Sin datos disponibles' }),
+    metadata: JSON.stringify({ error: 'Sin tasa de mercado disponible', metodo: 'fail_closed' }),
   }
 }
